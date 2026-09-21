@@ -105,6 +105,33 @@ local cfg = {
     getup_conv      = 1,    -- 1 identity / 2 negX / 3 negY / 4 negZ / 5 conj
                             -- (same presets as leg_conv; getup exported from
                             --  ch01.refskel so it may need a different one)
+    prone_time      = 1.0,  -- stay PRONE on the floor after the glide before
+                            -- getting up (0 = get up immediately)
+    prone_pitch     = 60,   -- Hip forward pitch (deg, +X tuck) applied when prone
+                            -- so the body lies FLAT on the floor (60 = tuned;
+                            -- negative = lying face-up)
+    prone_hip_y     = 0.10, -- Hip local height (m) while lying prone -- pelvis
+                            -- rests slightly above the floor
+    hip_follow      = true, -- mouse/aim only twists the HIP's yaw toward the
+                            -- camera (clamped) -- body goes side-on at most,
+                            -- the whole character never turns around
+    hip_follow_max  = 180.0, -- max hip bank around the dive direction (deg)
+    hip_follow_speed= 10.0, -- how fast the follow bank eases (per second)
+    hip_follow_cam_off = 180.0, -- camera yaw correction (user-tuned: 180)
+    -- arm aim compensation: original proven formula (constant world counter)
+    aim_comp_clav_share  = 0.30,
+    aim_comp_upper_share = 0.70,
+    -- spine crunch (卷腹) when the aim swings past sideways toward the back
+    aim_spine_crunch = true,
+    crunch_deg   = 90.0,   -- full bend (deg) across the chain at crunch_end
+    crunch_start = 0.0,    -- |follow| deg where the crunch begins
+    crunch_end   = 180.0,  -- |follow| deg where it reaches full strength
+    crunch_inv   = true,   -- flip bend direction (user-tuned: on)
+                            -- (crunch is now WORLD-space multi-axis; no
+                            --  local axis needed anymore)
+    prone_hold_aim  = true, -- while prone, if the player is still AIMING, keep
+                            -- lying down and pause the prone timer until the
+                            -- aim ends, then start the getup
     getup_hijack    = true, -- HIJACK during getup: freeze ALL anim layers
                             -- (not just the dive-freeze set) + pin the player
                             -- transform so the game can't stand him up or let
@@ -137,6 +164,13 @@ local cfg = {
                                -- legs/feet stay in the dive pose. Off = whole
                                -- body plays Dive_anim.json with 2b/2c stacked.
     aim_cancel_speed = 8.0,    -- blend speed for the release (higher = snappier)
+    -- wall collision during the dive: read the game's OWN front-wall flag
+    -- (app.EnvironmentCheckController.get_IsMoveFrontStopWall) instead of a
+    -- manual physics cast. When it trips we zero the horizontal velocity and
+    -- latch it so the dive never keeps pushing into the wall; vertical keeps
+    -- falling/gliding. (castSphere contact coords are NaN on RE9, so reading
+    -- the flag the game already computed is both simpler and reliable.)
+    wall_clip      = true,     -- prevent diving through walls
 }
 
 local LEG_JOINTS = {
@@ -173,6 +207,8 @@ local state = {
     player    = nil,
     player_name = "",
     cc        = nil,        -- via.physics.CharacterController
+    env_check = nil,        -- app.EnvironmentCheckController (wall flag)
+    wall_hit  = false,      -- latched: front wall blocked during this dive
     vel       = { x = 0, y = 0, z = 0 },
     t         = 0,          -- time in current phase
     last_dive = -999,
@@ -191,6 +227,10 @@ local state = {
     fk_active = false,
     getup     = nil,        -- loaded full-body getup anim
     getup_t   = 0,
+    prone_t   = 0,          -- seconds lying on the floor before getting up
+    hip_hold_world  = nil,  -- hip world rot we set this frame (post-pass rewrite)
+    hip_follow_yaw  = 0,    -- clamped camera-follow twist on the Hip's yaw
+    dive_root_rot   = nil,  -- root rotation captured at dive start (pinned)
     base_hip_pos = nil,
     predict     = nil,       -- absolute ballistic position written each frame
 }
@@ -217,6 +257,25 @@ local function qinv(q)
     local l = math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
     if l < 1e-7 then return { x = 0, y = 0, z = 0, w = 1 } end
     return { x = -q.x/l, y = -q.y/l, z = -q.z/l, w = q.w/l }
+end
+
+-- rotate vector (vx,vy,vz) by quaternion q (v' = q v q*)
+local function quat_rotate(q, vx, vy, vz)
+    local tx = 2 * (q.y * vz - q.z * vy)
+    local ty = 2 * (q.z * vx - q.x * vz)
+    local tz = 2 * (q.x * vy - q.y * vx)
+    return vx + q.w * tx + (q.y * tz - q.z * ty),
+           vy + q.w * ty + (q.z * tx - q.x * tz),
+           vz + q.w * tz + (q.x * ty - q.y * tx)
+end
+
+-- quaternion for a rotation of DEG degrees around the (ax,ay,az) axis
+local function quat_axis_angle(ax, ay, az, deg)
+    local l = math.sqrt(ax * ax + ay * ay + az * az)
+    if l < 1e-6 then return { x = 0, y = 0, z = 0, w = 1 } end
+    local h = math.rad(deg) * 0.5
+    local s = math.sin(h) / l
+    return { x = ax * s, y = ay * s, z = az * s, w = math.cos(h) }
 end
 
 -- normalized linear interpolation between two quaternions (FixFPSADS-style
@@ -318,6 +377,11 @@ local function find_player()
                     sdk.typeof("via.motion.Motion"))
             end)
             state.motion = (ok_m and mo) or nil
+            local ok_e, ec = pcall(function()
+                return go:call("getComponent(System.Type)",
+                    sdk.typeof("app.EnvironmentCheckController"))
+            end)
+            state.env_check = (ok_e and ec) or nil
             return go
         end
     end
@@ -457,6 +521,24 @@ local function set_player_pos(x, y, z)
         tr:call("set_Position", Vector3f.new(x, y, z))
     end)
     return ok_w
+end
+
+-- wall collision during the dive: use the game's OWN wall detection instead
+-- of a manual sphere cast. app.EnvironmentCheckController on the player flips
+-- get_IsMoveFrontStopWall() true when something blocks the character's front
+-- (this is the flag the game itself uses to stop against walls). We can't
+-- read the contact coords from it, but we don't need to: once it trips we
+-- zero the horizontal velocity and LATCH it (state.wall_hit) so the dive
+-- never starts moving through the wall again, while the vertical keeps
+-- falling/gliding. Unlike the castSphere approach this needs no per-frame
+-- physics query -- we just read the flag the game already computed.
+local function wall_blocked()
+    local comp = state.env_check
+    if not comp then return false end
+    local ok, v = pcall(function()
+        return comp:call("get_IsMoveFrontStopWall")
+    end)
+    return ok and v == true
 end
 
 local CC_DIAG = "DiveDodge/cc_diag.log"
@@ -910,6 +992,24 @@ local function flat_arc_h(t)
     return h * cfg.hip_arc_scale
 end
 
+-- the flat arc is applied to the Hip's LOCAL Y while the root (transform)
+-- stays grounded. When the dive transitions to real gravity fall (off a
+-- ledge/stairs) predict.y DROPS below launch_y: the ROOT is moving down, so
+-- the Hip must follow the root straight down (keep its standing height)
+-- instead of stacking the arc on top -- otherwise the body "falls twice"
+-- (root drop + arc drop) and looks like it teleports ahead of the transform.
+-- Returns the local-Y to use: arc height while grounded, standing height
+-- while actually falling.
+local function flat_hip_y()
+    if not state.base_hip_pos then return nil end
+    if state.launch_y and state.predict
+        and state.predict.y < state.launch_y - 0.01 then
+        -- airborne (real fall): follow the root down, no arc stacking
+        return state.base_hip_pos.y
+    end
+    return state.base_hip_pos.y + flat_arc_h(state.t)
+end
+
 -- aiming detection: read PlayerCameraPositionSetting._IsHold on the ACTIVE
 -- player, exactly like FixFPSADS. The dump confirms _IsHold IS true mid-flight
 -- on cp_A000. The failure before was the player resolution: PLAYER_NAMES
@@ -1156,6 +1256,63 @@ end
 -- live pose -- stacked, never replaced. Smoothed with nlerp. Used by BOTH
 -- the procedural path and the dive-anim path so 举枪朝准星 keeps working
 -- during the full-body dive.
+-- apply a world-space rotation offset on top of a joint's current world
+-- rotation (used to distribute the aim counter along the upper body chain)
+local function apply_world_quat_offset(joint, offset_q)
+    local ok, w = pcall(function() return joint:call("get_Rotation") end)
+    if not (ok and w) then return end
+    local n = qmul(offset_q, { x = w.x, y = w.y, z = w.z, w = w.w })
+    pcall(function()
+        joint:call("set_Rotation", Vector4f.new(n.x, n.y, n.z, n.w))
+    end)
+end
+
+-- horizontal axis PERPENDICULAR to the aim direction (the "camera right"
+-- vector): aim_yaw = dive_yaw + follow. Rotating the arms/torso around it
+-- pitches them up/down in the view plane -- pure vertical swing (上下摆),
+-- no horizontal component. Shared by the arm swing and the spine crunch.
+local function aim_right_axis()
+    local y = math.rad((state.dive_yaw or 0) + (state.hip_follow_yaw or 0))
+    return math.cos(y), 0, -math.sin(y)
+end
+
+-- Spine crunch, WORLD-SPACE multi-axis version (卷腹): ONE world rotation
+-- around the aim-perpendicular axis, distributed down the Spine/Neck/Head
+-- chain via world offsets. Because the axis lives in world space while the
+-- body ROLLS with the aim, the chain bends around a MIX of local axes --
+-- a single fixed local axis bent the wrong way once the body rolled past
+-- side-on (MCP: the bones don't share one local axis anyway).
+local function apply_aim_spine_crunch()
+    if not cfg.aim_spine_crunch then return end
+    local abs_follow = math.abs(state.hip_follow_yaw or 0)
+    local t = (abs_follow - (cfg.crunch_start or 0)) /
+        math.max(1, (cfg.crunch_end or 180) - (cfg.crunch_start or 0))
+    t = math.max(0, math.min(1, t))
+    if t < 0.001 then return end
+    local deg = (cfg.crunch_deg or 90.0) * t * (cfg.crunch_inv and -1 or 1)
+    local ax, ay, az = aim_right_axis()
+    local rotq = quat_axis_angle(ax, ay, az, deg)
+    local ident = { x = 0, y = 0, z = 0, w = 1 }
+    local shares = cfg.crunch_shares or {
+        Spine_0 = 0.30, Spine_1 = 0.20, Spine_2 = 0.15,
+        Neck_0  = 0.15, Neck_1  = 0.10, Head_0  = 0.10,
+    }
+    for sn, s in pairs(shares) do
+        local sj = get_joint(sn)
+        if sj and s > 0.001 then
+            apply_world_quat_offset(sj, qslerp(ident, rotq, s))
+        end
+    end
+end
+
+-- flight aim compensation -- the ORIGINAL proven formula (user-confirmed
+-- best): measure the Hip's WORLD rotation delta since dive start and apply
+-- its inverse as a world-space counter on the arm chain:
+--     counter = inv(hip_now) * hip_world0      (constant, never modulated)
+-- The arm swing experiments (aim-angle modulation, yaw-frame fix, single
+-- world-axis swing) were all removed -- this is the one that tracked the
+-- crosshair best. Distribution: Clavicle 30% + Arm_Upper 70% (Upper
+-- inherits the Clavicle's share, 30+70 = the full counter).
 local function apply_flight_aim_comp(dt)
     if not (cfg.flight_aim_fix and state.hip_world0) then return end
     local hipj = get_joint("Hip")
@@ -1165,15 +1322,10 @@ local function apply_flight_aim_comp(dt)
     end)
     if not (ok_hw and hw) then return end
     local hip_now = { x = hw.x, y = hw.y, z = hw.z, w = hw.w }
-    -- delta = what the pelvis rotated since dive start
-    local delta = qmul(hip_now, qinv(state.hip_world0))
-    -- counter = the inverse, scaled toward identity if the user
-    -- wants less than full compensation
-    local counter = qinv(delta)
+    local counter = qmul(qinv(hip_now), state.hip_world0)
     local scale = cfg.flight_aim_scale or 1.0
     if scale < 0.999 then
-        counter = quat_nlerp(
-            { x = 0, y = 0, z = 0, w = 1 }, counter, scale)
+        counter = quat_nlerp({ x = 0, y = 0, z = 0, w = 1 }, counter, scale)
     end
     -- smooth toward the live counter so it never snaps
     local cur = state.aim_comp_cur or { x = 0, y = 0, z = 0, w = 1 }
@@ -1181,21 +1333,17 @@ local function apply_flight_aim_comp(dt)
         math.min(1.0, (cfg.aim_comp_speed or 12.0) * dt))
     local c = state.aim_comp_cur
     if math.abs(c.x) + math.abs(c.y) + math.abs(c.z) > 1e-4 then
-        for _, cn in ipairs({ "R_Arm_Clavicle", "L_Arm_Clavicle" }) do
-            local cj = get_joint(cn)
+        local ident = { x = 0, y = 0, z = 0, w = 1 }
+        local clav_q = qslerp(ident, c, cfg.aim_comp_clav_share or 0.30)
+        local upper_q = qslerp(ident, c, cfg.aim_comp_upper_share or 0.70)
+        for _, side in ipairs({ "R", "L" }) do
+            local cj = get_joint(side .. "_Arm_Clavicle")
             if cj then
-                local ok_cw, cw = pcall(function()
-                    return cj:call("get_Rotation")
-                end)
-                if ok_cw and cw then
-                    local cwq = { x = cw.x, y = cw.y, z = cw.z, w = cw.w }
-                    local neww = qmul(c, cwq)
-                    pcall(function()
-                        cj:call("set_Rotation",
-                            Vector4f.new(
-                                neww.x, neww.y, neww.z, neww.w))
-                    end)
-                end
+                apply_world_quat_offset(cj, clav_q)
+            end
+            local uj = get_joint(side .. "_Arm_Upper")
+            if uj then
+                apply_world_quat_offset(uj, upper_q)
             end
         end
     end
@@ -1240,6 +1388,81 @@ local function apply_flight_head_bend()
         end
     end
 end
+
+-- camera world yaw: sdk.get_primary_camera is the reliable REFramework way
+-- (the SceneManager get_MainCamera read returned nil on RE9 -> cam=nil in the
+-- diag log). Source for the OPEN-LOOP follow -- never read the Hip back for
+-- this: the game's camera-follow twist controller acts on the Hip itself, so
+-- feeding hip reads into our own target puts two controllers in one loop
+-- and they chase each other -> the top-spin bug.
+local function get_camera_yaw()
+    local ok, cam = pcall(function() return sdk.get_primary_camera() end)
+    if not ok or not cam then return nil end
+    local ok_t, tr = pcall(function()
+        return cam:call("get_GameObject"):call("get_Transform")
+    end)
+    if not ok_t or not tr then return nil end
+    local ok_r, r = pcall(function() return tr:call("get_Rotation") end)
+    if not ok_r or not r then return nil end
+    return quat_to_yaw({ x = r.x, y = r.y, z = r.z, w = r.w })
+end
+
+local FOLLOW_DIAG = "DiveDodge/follow_diag.log"
+local function follow_diag(tag)
+    pcall(function()
+        local fh = io.open(FOLLOW_DIAG, "a")
+        if not fh then return end
+        local hip_yaw = nil
+        local hj = get_joint("Hip")
+        if hj then
+            local ok, hr = pcall(function() return hj:call("get_Rotation") end)
+            if ok and hr then
+                hip_yaw = quat_to_yaw({ x = hr.x, y = hr.y, z = hr.z, w = hr.w })
+            end
+        end
+        fh:write(string.format(
+            "%.3f [%s] follow=%.1f cam=%s hip=%s aim=%s\n",
+            os.clock(), tag, state.hip_follow_yaw or 0,
+            tostring(state.cam_yaw_debug), tostring(hip_yaw),
+            tostring(state.aiming_cache)))
+        fh:close()
+    end)
+end
+
+-- OPEN-LOOP clamped camera follow: hip target yaw = camera yaw clamped to
+-- hip_follow_max around the DIVE line. The mouse (aiming or just looking
+-- around) only twists the Hip side-on -- 整个人不转过来, 只是身子侧过来.
+-- Eases toward the target; dives without camera input hold the dive line.
+local function update_hip_follow(dt)
+    if not cfg.hip_follow then
+        state.hip_follow_yaw = 0
+        return
+    end
+    local target = 0
+    if state.dive_yaw then
+        local cy = get_camera_yaw()
+        state.cam_yaw_debug = cy
+        if cy then
+            local rel = wrap_deg(cy + (cfg.hip_follow_cam_off or 0)
+                - state.dive_yaw)
+            local m = cfg.hip_follow_max or 90
+            if rel > m then rel = m elseif rel < -m then rel = -m end
+            target = rel
+        end
+    end
+    local f = state.hip_follow_yaw or 0
+    f = f + (target - f) * math.min(1, (cfg.hip_follow_speed or 10) * dt)
+    if math.abs(f) < 0.05 then f = 0 end
+    state.hip_follow_yaw = f
+end
+
+-- (yaw servo removed: extracting yaw from the Hip's pitched + bind-rotated
+-- quaternion is unreliable -- it computed ~180-deg errors at the flight->
+-- prone handoff and flipped the whole body. Heading authority now lives in
+-- the anim write's delta = dive_yaw + follow - root_yaw - baked_ref, which
+-- runs every frame in BOTH flight (apply_flight_dive) and prone
+-- (apply_flight_pose(0)); the root rotation is pinned so nothing else can
+-- turn the whole character.)
 
 -- full-body dive anim playback (Dive_anim.json). Plays the WHOLE animation
 -- (legs, spine, neck, head, arms, hands, feet) when not aiming. When aiming,
@@ -1292,6 +1515,9 @@ local function apply_flight_dive(dt)
                         root_yaw = quat_to_yaw({ x = r.x, y = r.y, z = r.z, w = r.w })
                     end
                 end
+                -- body always FACES the dive line here; the camera follow is
+                -- a ROLL around the body's own long axis (apply_hip_bank),
+                -- not a yaw -- the heading must never change
                 local delta = wrap_deg(state.dive_yaw - root_yaw
                     - (state.dive_baked_ref_yaw or 0))
                 if math.abs(delta) > 0.5 then
@@ -1330,23 +1556,19 @@ local function apply_flight_dive(dt)
 -- the dive anim's Hip pos is just the standing height (no displacement --
     -- that is simulated in-game), so keep the flat arc on the Hip's local Y.
     if cfg.flat_mode and cfg.flat_hip_arc and state.base_hip_pos then
-        local hip_y = state.base_hip_pos.y + flat_arc_h(state.t)
-        hip_y = math.max(0.05, hip_y)
-        set_joint_pos_y("Hip", hip_y)
+        local hip_y = flat_hip_y()
+        if hip_y then
+            hip_y = math.max(0.05, hip_y)
+            set_joint_pos_y("Hip", hip_y)
+        end
     end
 
-    -- stack the FixFPSADS-style compensations ONLY when aiming (upper body has
-    -- been released to the game's aim pose). Not aiming -> the whole body
-    -- plays the baked dive pose wholeheartedly, and 2b/2c would fight it.
-    -- When aiming: 2b cancels the hip-tuck rotation on the clavicles so the
-    -- gun keeps pointing at the crosshair while the body dives (举枪朝准星),
-    -- 2c adds the head bend toward the dive line (转头). WITHOUT these the
-    -- released upper body shows the game's aim pose but nothing tracks the
-    -- crosshair.
-    if aiming then
-        apply_flight_aim_comp(dt)
-        apply_flight_head_bend()
-    end
+    -- (arm counter / head bend / spine crunch writes moved to the POST-pass
+    -- hook below: the game's aim layers L3/L4/L7/L8 evaluate INSIDE
+    -- LateUpdateBehavior AFTER this pre hook and overwrite/compose over any
+    -- arm writes made here -- that was the aim animation fighting our
+    -- script. FixFPSADS writes its clavicle corrections from the POST
+    -- entry for exactly this reason.)
 end
 
 -- procedural Hip pitch: body follows velocity direction.
@@ -1451,11 +1673,14 @@ local function apply_flight_pose(dt)
     --    the BODY does the arc while the root stays grounded (game keeps
     --    the Idle action -> aim/fire works the whole glide). After the
     --    ballistic landing the hip keeps descending to the FLOOR, clamped
-    --    at ground level (0.05).
+    --    at ground level (0.05). When the dive falls for real (ledge), the
+    --    hip follows the root straight down instead of stacking the arc.
     if cfg.flat_mode and cfg.flat_hip_arc and state.base_hip_pos then
-        local hip_y = state.base_hip_pos.y + flat_arc_h(state.t)
-        hip_y = math.max(0.05, hip_y)
-        set_joint_pos_y("Hip", hip_y)
+        local hip_y = flat_hip_y()
+        if hip_y then
+            hip_y = math.max(0.05, hip_y)
+            set_joint_pos_y("Hip", hip_y)
+        end
     end
 end
 
@@ -1480,6 +1705,129 @@ local function getup_log(tag, ...)
             table.concat(parts, " ")))
         fh:close()
     end)
+end
+
+-- level the prone body with the floor by an INCREMENTAL pitch adjust: read
+-- the Hip's CURRENT local rotation (the landing pose = dive anim pose incl.
+-- the skeletal bind rotation), decompose its pitch (YXZ, X is the middle axis
+-- so asin extraction is singularity-free) and left-multiply ONLY the missing
+-- delta to reach cfg.prone_pitch. Replacing the whole rotation (pure
+-- Ry*Rx(88)) dropped the bind rotation and made the body face 90-180 deg
+-- wrong (head left / head in the ground). Left-multiplying keeps bind, yaw
+-- and roll untouched -- same scheme the flight tuck uses (tuck * pose).
+-- BANK the body around its own longitudinal (feet->head) axis by the
+-- clamped camera follow: the heading NEVER changes (head stays along the
+-- dive line, 头在北脚在南), only the chest rolls toward the aim side
+-- (面向西, 手和枪指向西). This is a ROLL, not a yaw -- a yaw turned the
+-- whole body around the vertical axis (头跑西边, wrong).
+local function apply_hip_bank()
+    local f = state.hip_follow_yaw or 0
+    if math.abs(f) < 0.5 then return end
+    local hipj = get_joint("Hip")
+    if not hipj then return end
+    local ok, hw = pcall(function() return hipj:call("get_Rotation") end)
+    if not ok or not hw then return end
+    local q = { x = hw.x, y = hw.y, z = hw.z, w = hw.w }
+    -- long axis = the Hip's LOCAL +X -- MEASURED on the live rig (feet->head
+    -- maps to local (0.976, 0.004, 0.218) while standing): +X is the spine.
+    -- (+Y maps to a HORIZONTAL world direction -- rolling around it planted
+    -- the character head-first into the ground.)
+    local ax, ay, az = quat_rotate(q, 1, 0, 0)
+    -- near-vertical long axis (standing upright / fully inverted) -> banking
+    -- is meaningless, skip
+    if ay > 0.999 or ay < -0.999 then return end
+    local rollq = quat_axis_angle(ax, ay, az, f)
+    local nq = qmul(rollq, q)
+    pcall(function()
+        hipj:call("set_Rotation", Vector4f.new(nq.x, nq.y, nq.z, nq.w))
+    end)
+end
+
+local function prone_flatten_hip()
+    local j = get_joint("Hip")
+    if not j then return end
+    local ok, lr = pcall(function() return j:call("get_LocalRotation") end)
+    if not ok or not lr then return end
+    local q = { x = lr.x, y = lr.y, z = lr.z, w = lr.w }
+    -- current pitch around local X (YXZ: sin(p) = 2*(w*x - y*z))
+    local sinp = 2 * (q.w * q.x - q.y * q.z)
+    if sinp > 1 then sinp = 1 elseif sinp < -1 then sinp = -1 end
+    local pitch_cur = math.asin(sinp) * 180 / math.pi
+    local dp = (cfg.prone_pitch or 88) - pitch_cur
+    if math.abs(dp) < 0.5 then return end -- already level
+    local nq = qmul(euler_x_quat(dp), q)
+    pcall(function()
+        local lr2 = j:call("get_LocalRotation")
+        lr2.x, lr2.y, lr2.z, lr2.w = nq.x, nq.y, nq.z, nq.w
+        j:call("set_LocalRotation", lr2)
+    end)
+end
+
+-- PRONE phase: the player just landed and lies on the floor. Freeze only the
+-- NON-aim layers (like flight -- keep the aim layers running so the player can
+-- still aim/release aim while lying down) + pin the transform so he can't be
+-- walked away. The body keeps the LAST flight pose (the landing / lying-down
+-- pose) -- we do NOT write anything here, so the pose is the actual prone
+-- position the dive ended in, not the getup anim's first frame (which is
+-- already the START of standing up). Wait prone_time seconds -- paused while
+-- the player is still AIMING (prone_hold_aim) -- then hand off to getup.
+local function apply_prone_pose(dt)
+    -- freeze only the non-aim layers: aim layers must stay live so the player
+    -- can enter/cancel aim while prone (freeze_all_layers here froze the aim
+    -- layer too -> _IsHold stuck true -> could never cancel aim, animation
+    -- froze, and the pose looked like a squat instead of lying down)
+    apply_layer_lock()
+    pin_player_transform()
+
+    -- the landing pose keeps the dive's forward tuck on the Hip (body tilted
+    -- head-down). Flatten the Hip to level so the prone body lies parallel
+    -- to the floor, facing the dive line.
+    prone_flatten_hip()
+    -- rest the pelvis at the prone height (slightly above the floor)
+    set_joint_pos_y("Hip", cfg.prone_hip_y or 0.10)
+
+    -- roll the flattened body around its long axis toward the aim side
+    -- (heading stays on the dive line)
+    apply_hip_bank()
+
+    -- remember the FINAL hip world rotation we set this frame. The post-pass
+    -- hook (after the game's anim evaluation) writes it back absolutely --
+    -- no inverse-multiplication games: with the root pinned the game's
+    -- camera-follow controller pushes the Hip EVERY frame, and multiplying
+    -- inverses left a non-commutative residue that accumulated into the
+    -- top-spin. An absolute write-back has zero residue by construction.
+    do
+        local hipj = get_joint("Hip")
+        if hipj then
+            local ok_w, w2 = pcall(function()
+                return hipj:call("get_Rotation")
+            end)
+            if ok_w and w2 then
+                state.hip_hold_world =
+                    { x = w2.x, y = w2.y, z = w2.z, w = w2.w }
+            end
+        end
+    end
+
+    if cfg.prone_hold_aim and state.aiming_cache then
+        -- still aiming: don't advance the timer, stay prone
+        state.status = "PRONE (aiming...)"
+        return
+    end
+
+    state.prone_t = state.prone_t + dt
+    if state.prone_t >= (cfg.prone_time or 0) then
+        -- prone over: start the getup
+        state.phase = "getup"
+        state.getup_t = 0
+        state.hip_hold_world = nil
+        state.status = "PRONE done -> getup"
+        getup_log("prone->getup", "prone_t=" .. string.format("%.2f",
+            state.prone_t))
+    else
+        state.status = "PRONE " .. string.format("%.1f/%.1fs",
+            state.prone_t, cfg.prone_time or 0)
+    end
 end
 
 local function apply_getup_pose(dt)
@@ -1526,10 +1874,27 @@ local function apply_getup_pose(dt)
                 -- face the dive direction: the exported Hip carries a baked
                 -- reference yaw (recording rig orientation); cancel it so the
                 -- body faces where we pinned it (the dive/aim direction).
-                -- Hip is the pelvis: everything else hangs off it, so
-                -- rotating it spins the whole body consistently.
-                if bname == "Hip" and state.getup_yaw_delta then
-                    q = qmul(euler_y_quat(state.getup_yaw_delta), q)
+                -- The root transform is pinned during the getup, but the game
+                -- can still swing the root toward aim/move -- so compute the
+                -- delta LIVE against the CURRENT root world yaw each frame,
+                -- exactly like the flight phase. Hip = pelvis, everything
+                -- hangs off it, so rotating it spins the whole body.
+                if bname == "Hip" and state.dive_yaw
+                    and state.getup_baked_ref_yaw then
+                    local root_yaw = 0
+                    if state.transform then
+                        local ok_r, r = pcall(function()
+                            return state.transform:call("get_Rotation")
+                        end)
+                        if ok_r and r then
+                            root_yaw = quat_to_yaw({ x = r.x, y = r.y, z = r.z, w = r.w })
+                        end
+                    end
+                    local delta = wrap_deg(state.dive_yaw - root_yaw
+                        - state.getup_baked_ref_yaw) + (cfg.getup_yaw or 0)
+                    if math.abs(delta) > 0.5 then
+                        q = qmul(euler_y_quat(delta), q)
+                    end
                 end
                 -- blend window: slerp toward the game's live joint rotation
                 if blend < 1 then
@@ -1691,13 +2056,28 @@ local function start_dive()
     state.dive_t = 0
     state.aim_blend = 0
     state.paused = false
+    state.hip_follow_yaw = 0
+    state.hip_hold_world = nil
+    -- capture the root rotation: the dive pins it every frame so the game's
+    -- camera-follow controller can't turn the WHOLE character (only the Hip
+    -- twists, clamped by the follow in the anim write + the post-pass rewrite)
+    state.dive_root_rot = nil
+    if state.transform then
+        local ok_rr, rr = pcall(function()
+            return state.transform:call("get_Rotation")
+        end)
+        if ok_rr and rr then
+            state.dive_root_rot = { x = rr.x, y = rr.y, z = rr.z, w = rr.w }
+        end
+    end
     state.pause_hold = 0
-    -- horizontal speed = the player's REAL measured movement speed (from the
-    -- same position history), scaled by speed_mult, clamped to
-    -- [speed_min, speed_max]. Walking = slow dive, sprinting = fast dive.
-    -- Fallback to the game's MoveBlackboardUnit Speed, then speed_h.
+    -- horizontal speed = the player's REAL measured movement speed + a flat
+    -- +2.5 m/s boost (no speed gate, no multiplier). Walking = slightly fast,
+    -- sprinting = sprint+boost. Fallback to MoveBlackboardUnit Speed, then
+    -- speed_h + the boost.
+    local BOOST = 2.5
     local ms = mv and mv.speed or get_move_speed()
-    local spd = ms and (ms * (cfg.speed_mult or 1.0)) or cfg.speed_h
+    local spd = (ms or cfg.speed_h) + BOOST
     spd = math.max(cfg.speed_min or 0.0, math.min(cfg.speed_max or 15.0, spd))
     state.move_speed_read = ms
     state.vel = {
@@ -1715,6 +2095,7 @@ local function start_dive()
     -- dive becomes a real projectile independent of held keys.)
     state.launch_y = nil
     state.predict = nil
+    state.wall_hit = false
     if state.transform then
         local ok_p, p = pcall(function()
             return state.transform:call("get_Position")
@@ -1851,17 +2232,29 @@ local function dive_tick(dt)
     -- FK pose applied in LateUpdateBehavior hook (not here -- gets
     -- overwritten by the game's animation pass if written in on_frame)
 
+-- ground contact sampled BEFORE velocity integration so flat mode can
+    -- decide whether we're still grounded (flat slide) or airborne over a
+    -- ledge (real gravity fall).
+    local on_ground_now = cc_call("get_Ground")
+
     -- integrate velocity
     state.vel.y = state.vel.y - cfg.gravity * dt
     local dy = state.vel.y * dt
-    if cfg.flat_mode then
+    if cfg.flat_mode and on_ground_now then
+        -- flat ground slide: no vertical motion while the CC is grounded.
+        -- When get_Ground goes false (stairs / ledges) we stop zeroing the
+        -- vertical velocity and the dive falls with real gravity until the
+        -- ground catches it again.
         state.vel.y = 0
         dy = 0
     end
-    -- anti-clip floor: never teleport below the launch ground level.
-    -- (also covers pause-menu flight: time passes for us but the game's
-    --  physics doesn't move the floor -> fell through the map before)
-    if state.launch_y and (state.vel.y + 0) < 0 then
+    -- anti-clip floor: never teleport below the ground. Gate on the CC's OWN
+    -- ground contact (get_Ground) instead of the launch height -- on stairs /
+    -- ledges the floor is BELOW the launch point, so comparing predict.y to
+    -- launch_y made the dive "land" in mid-air. Only clamp when actually
+    -- grounded (also covers pause-menu flight: time passes for us but the
+    -- game's physics doesn't move the floor -> fell through the map before).
+    if state.launch_y and (state.vel.y + 0) < 0 and on_ground_now then
         local py = state.predict and state.predict.y or nil
         if not py then
             local ok_p, p = pcall(function()
@@ -1908,26 +2301,37 @@ local function dive_tick(dt)
         -- flat mode: root stays grounded. End the glide when the simulated
         -- HIP reaches the floor (base standing height + arc <= ground).
         -- flat_time is the fallback if the hip arc is off.
+        -- CRITICAL: the arc is a TIME simulation -- on stairs/ledges it can
+        -- hit "0" while the player is still airborne (transform stays at the
+        -- launch height in flat mode). So only end the glide when we are
+        -- ALSO actually grounded (CC get_Ground) -- otherwise keep flying
+        -- until the real landing. Without this the dive "lands" in mid-air.
         local end_hit = false
         if cfg.flat_hip_arc and state.base_hip_pos then
             end_hit = (state.base_hip_pos.y + flat_arc_h(state.t)) <= 0.05
         else
             end_hit = state.t >= cfg.flat_time
         end
+        if end_hit and not on_ground_now then
+            end_hit = false
+        end
         if end_hit then
-            -- glide over: enter the full-body getup phase instead of the
-            -- game's instant stand. The getup anim plays while layers stay
-            -- frozen, then releases back to idle.
+            -- glide over: stay PRONE on the floor for prone_time seconds
+            -- (paused while aiming if prone_hold_aim), then enter the full-body
+            -- getup phase. The getup anim plays while layers stay frozen,
+            -- then releases back to idle.
             if cfg.use_getup_anim then
-                state.phase = "getup"
+                state.phase = (cfg.prone_time or 0) > 0 and "prone" or "getup"
+                state.prone_t = 0
                 state.getup_t = 0
-                state.status = "GLIDE END -> getup"
+                state.hip_hold_world = nil
+                state.status = (cfg.prone_time or 0) > 0 and "GLIDE END -> prone" or "GLIDE END -> getup"
                 getup_log("enter", "use_getup=true",
                     "loaded=" .. tostring(state.getup ~= nil),
                     "pin_capture=" .. tostring(state.transform ~= nil))
                 -- HIJACK: remember where the player stopped so we can pin him
-                -- there for the whole getup anim (no player control, no game
-                -- stand-up override). fk_stop() at the end releases it all.
+                -- there for the whole prone/getup anim (no player control, no
+                -- game stand-up override). fk_stop() at the end releases it.
                 state.getup_pin = nil
                 state.getup_pin_r = nil
                 if state.transform then
@@ -1951,23 +2355,21 @@ local function dive_tick(dt)
                 -- when it finishes.
                 -- facing: the exported Hip carries a baked reference yaw (the
                 -- recording rig's forward). To make the body face the dive
-                -- direction, compute how far the JSON's standing-pose Hip yaw
-                -- is from dive_yaw and apply that as a world-Y offset to the
-                -- Hip each frame (Hip = pelvis, everything hangs off it).
-                state.getup_yaw_delta = nil
+                -- direction, compute the delta LIVE each frame against the
+                -- CURRENT root world yaw (exactly like the flight phase) so
+                -- whatever the game did to the root during the glide, the
+                -- getup body still faces the dive line. Hip = pelvis,
+                -- everything hangs off it, so rotating it spins the whole body.
+                state.getup_baked_ref_yaw = nil
                 if cfg.getup_face_dive then
                     local gconv = LEG_CONV[cfg.getup_conv] or LEG_CONV[1]
                     local lf = state.getup and state.getup.frames
                         and state.getup.frames[#state.getup.frames]
                     local refq = lf and lf.rot and lf.rot["Hip"]
                     if refq then
-                        local ref_yaw = quat_to_yaw(gconv.f(refq))
-                        local target = state.dive_yaw or 0
-                        state.getup_yaw_delta = wrap_deg(target - ref_yaw)
-                            + (cfg.getup_yaw or 0)
-                        getup_log("yaw", string.format("ref=%.1f target=%.1f "
-                            .. "delta=%.1f", ref_yaw, target,
-                            state.getup_yaw_delta))
+                        state.getup_baked_ref_yaw = quat_to_yaw(gconv.f(refq)) or 0
+                        getup_log("yaw", string.format("baked_ref=%.1f target=%.1f",
+                            state.getup_baked_ref_yaw, state.dive_yaw or 0))
                     end
                 end
             else
@@ -1978,7 +2380,7 @@ local function dive_tick(dt)
             end
         end
     else
-        local on_ground = cc_call("get_Ground")
+        local on_ground = on_ground_now
         if state.t > cfg.min_air_time and on_ground then
             state.phase = "landed"
             state.status = "LANDED"
@@ -2102,7 +2504,44 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
         local dt = 0.016
         if state.phase == "diving" then
             state.probe_diving = (state.probe_diving or 0) + 1
+            update_hip_follow(dt)
+            follow_diag("dive")
             apply_flight_pose(dt)
+            -- bank the body around its long axis toward the camera side
+            -- (heading stays on the dive line, the chest rolls)
+            apply_hip_bank()
+            -- remember the final hip world rotation for the post-pass rewrite
+            do
+                local hipj = get_joint("Hip")
+                if hipj then
+                    local ok_w, w2 = pcall(function()
+                        return hipj:call("get_Rotation")
+                    end)
+                    if ok_w and w2 then
+                        state.hip_hold_world =
+                            { x = w2.x, y = w2.y, z = w2.z, w = w2.w }
+                    end
+                end
+            end
+            -- PIN the root rotation: the game's camera-follow controller
+            -- rotates the root during the glide (that's the "whole body
+            -- turns"). Pinned -> only the Hip can ever twist, and the anim
+            -- write's delta (dive_yaw + follow) owns that.
+            if state.dive_root_rot and state.transform then
+                pcall(function()
+                    state.transform:call("set_Rotation", Quaternionf.new(
+                        state.dive_root_rot.x, state.dive_root_rot.y,
+                        state.dive_root_rot.z, state.dive_root_rot.w))
+                end)
+            end
+        elseif state.phase == "prone" then
+            -- keep the LAST flight pose on the body (dt=0: no time advance)
+            -- so the character stays lying in the landing pose while prone.
+            -- apply_flight_pose also re-asserts the layer freeze every frame.
+            update_hip_follow(dt)
+            follow_diag("prone")
+            apply_flight_pose(0)
+            apply_prone_pose(dt)
         elseif state.phase == "getup" then
             state.probe_getup = (state.probe_getup or 0) + 1
             apply_getup_pose(dt)
@@ -2112,11 +2551,58 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
         -- and holding/releasing keys can't add or kill the horizontal speed.
         -- Only during the dive phase -- the getup phase pins its own spot.
         if state.phase == "diving" and state.predict then
+            -- wall block via the game's OWN front-wall flag: once it trips we
+            -- zero the horizontal velocity and LATCH it (state.wall_hit) so
+            -- the dive can never start pushing through the wall again. The
+            -- vertical keeps falling/gliding (predict.y still integrates).
+            if cfg.wall_clip then
+                if wall_blocked() then
+                    state.wall_hit = true
+                    state.vel.x = 0
+                    state.vel.z = 0
+                    state.status = "WALL: horizontal stopped"
+                elseif state.wall_hit then
+                    state.vel.x = 0
+                    state.vel.z = 0
+                    state.status = "WALL: held"
+                end
+            end
             set_player_pos(state.predict.x, state.predict.y, state.predict.z)
         end
     end)
     if not ok then
         state.probe_err = tostring(err)
+    end
+end)
+
+-- POST-anim-pass LAST-WORD writes: the game's animation/aim evaluation runs
+-- inside LateUpdateBehavior, AFTER our pre hook. It twists the Hip (camera
+-- follow) AND drives the arm chain through the aim layers (L3 arm-aim-add /
+-- L4 aim / L7 sustained aim / L8 fire are left running on purpose) --
+-- anything we write to those joints pre-pass gets composed over. So:
+-- 1) rewrite the hip's world rotation to EXACTLY what we wrote this frame
+--    (absolute set, no inverse multiplication -> zero residue);
+-- 2) THEN apply the arm counter / head bend / spine crunch, after the
+--    game's aim pose is in place -- FixFPSADS writes its (proven) clavicle
+--    corrections from this exact entry point; our pre-pass arm writes were
+--    being overwritten by the aim animation, which is why they never held.
+re.on_application_entry("LateUpdateBehavior", function()
+    if not state.enabled or state.paused or not state.fk_active then return end
+    if state.phase ~= "diving" and state.phase ~= "prone" then return end
+    local t = state.hip_hold_world
+    if t then
+        local hipj = get_joint("Hip")
+        if hipj then
+            pcall(function()
+                hipj:call("set_Rotation", Vector4f.new(t.x, t.y, t.z, t.w))
+            end)
+        end
+    end
+    -- aim compensations AFTER the game's aim pass (last word)
+    if state.aiming_cache then
+        apply_flight_aim_comp(0.016)
+        apply_flight_head_bend()
+        apply_aim_spine_crunch()
     end
 end)
 
@@ -2148,15 +2634,8 @@ re.on_frame(function()
             local cancel = (a and d) or (w and s)
             if any_move and not cancel then
                 if not cfg.need_shift or is_key_down(key_Shift) then
-                    local mv_now = measure_velocity()
-                    local cur_spd = mv_now and mv_now.speed
-                    if not cur_spd then cur_spd = get_move_speed() end
-                    if cfg.need_speed <= 0 or (cur_spd and cur_spd >= cfg.need_speed) then
-                        start_dive_safe()
-                    else
-                        state.status = string.format("dive needs speed >= %.1f m/s (%.1f)",
-                            cfg.need_speed, cur_spd or 0)
-                    end
+                    -- no speed gate: Shift + movement + C always dives
+                    start_dive_safe()
                 else
                     state.status = "dive needs Shift + a movement key"
                 end
@@ -2183,211 +2662,62 @@ re.on_draw_ui(function()
 
         imgui.text("phase: " .. state.phase)
         imgui.text(state.status)
-        imgui.text("vel: " .. string.format("(%.1f, %.1f, %.1f)",
-            state.vel.x, state.vel.y, state.vel.z))
-        imgui.text("move speed read: " .. tostring(state.move_speed_read))
-        local mv_now = measure_velocity()
-        if mv_now then
-            imgui.text(string.format("measured vel: %.2f m/s dir(%.2f, %.2f)",
-                mv_now.speed, mv_now.x, mv_now.z))
-        else
-            imgui.text("measured vel: n/a")
-        end
-        if state.last_dir then
-            imgui.text(string.format("last dive dir: (%.2f, %.2f) bakedRef=%.0f",
-                state.last_dir.x, state.last_dir.z,
-                state.dive_baked_ref_yaw or 0))
-        end
-        imgui.text("ground: " .. tostring(cc_call("get_Ground")))
-        imgui.text("overwritePos: " .. tostring(cc_call("get_OverwritePosition")))
-        imgui.text("ccReleased: " .. tostring(state.cc_released) .. " guardT: " .. tostring(state.cc_guard_t or 0))
-        do
-            -- physics vs visual position: if these diverge after landing,
-            -- the CC capsule is detached from the rendered body -> noclip
-            local ccpos = "n/a"
-            if state.cc then
-                local okp, cp = pcall(function() return state.cc:call("get_Position") end)
-                if okp and cp then
-                    ccpos = string.format("(%.2f, %.2f, %.2f)", cp.x, cp.y, cp.z)
-                end
-            end
-            local trpos = "n/a"
-            if state.transform then
-                local okp, tp = pcall(function() return state.transform:call("get_Position") end)
-                if okp and tp then
-                    trpos = string.format("(%.2f, %.2f, %.2f)", tp.x, tp.y, tp.z)
-                end
-            end
-            imgui.text("cc.pos: " .. ccpos)
-            imgui.text("tr.pos: " .. trpos)
-        end
-        do
-            local lo = "n/a"
-            if state.cc then
-                local okp, lp = pcall(function() return state.cc:call("get_LocalOffsetPosition") end)
-                if okp and lp then
-                    lo = string.format("(%.2f, %.2f, %.2f)", lp.x, lp.y, lp.z)
-                end
-            end
-            imgui.text("cc.localOffset: " .. lo)
-        end
-        imgui.text("ccWall: " .. tostring(cc_call("get_Wall")))
-        imgui.same_line()
-        if imgui.button("FORCE RELEASE CC##diag") then cc_clear_movement() end
 
-        imgui.separator()
         local c, v
-        c, v = imgui.slider_float("Forward speed", cfg.speed_h, 2.0, 15.0, "%.1f")
-        if c then cfg.speed_h = v end
-        c, v = imgui.slider_float("Speed multiplier", cfg.speed_mult, 0.2, 3.0, "%.2f")
-        if c then cfg.speed_mult = v end
-        c, v = imgui.slider_float("Speed min", cfg.speed_min, 0.0, 5.0, "%.1f")
-        if c then cfg.speed_min = v end
-        c, v = imgui.slider_float("Speed max", cfg.speed_max, 5.0, 25.0, "%.1f")
-        if c then cfg.speed_max = v end
-        c, v = imgui.checkbox("Require Shift", cfg.need_shift)
-        if c then cfg.need_shift = v end
-        c, v = imgui.slider_float("Min trigger speed", cfg.need_speed, 0.0, 10.0, "%.1f")
-        if c then cfg.need_speed = v end
-        c, v = imgui.slider_float("Jump velocity", cfg.speed_v0, 1.0, 8.0, "%.1f")
-        if c then cfg.speed_v0 = v end
-        c, v = imgui.slider_float("Gravity", cfg.gravity, 4.0, 25.0, "%.1f")
-        if c then cfg.gravity = v end
-        c, v = imgui.slider_float("Cooldown", cfg.cooldown, 0.0, 10.0, "%.1f")
-        if c then cfg.cooldown = v end
-        c, v = imgui.checkbox("FLAT MODE (test: no vertical)", cfg.flat_mode)
-        if c then cfg.flat_mode = v end
+        imgui.separator()
+        -- flight
         c, v = imgui.slider_float("Glide time (s)", cfg.flat_time, 0.3, 2.0, "%.2f")
         if c then cfg.flat_time = v end
-        c, v = imgui.checkbox("Hip follows dive arc", cfg.flat_hip_arc)
-        if c then cfg.flat_hip_arc = v end
-        c, v = imgui.slider_float("Hip arc scale", cfg.hip_arc_scale, 0.0, 2.0, "%.2f")
-        if c then cfg.hip_arc_scale = v end
+        c, v = imgui.slider_float("Cooldown", cfg.cooldown, 0.0, 10.0, "%.1f")
+        if c then cfg.cooldown = v end
 
         imgui.separator()
-        c, v = imgui.slider_float("Lean offset (deg)", cfg.lean_offset, -30.0, 60.0, "%.0f")
-        if c then cfg.lean_offset = v end
-        c, v = imgui.slider_float("Max pitch (deg)", cfg.pitch_max, 30.0, 90.0, "%.0f")
-        if c then cfg.pitch_max = v end
-        c, v = imgui.slider_float("Hip yaw (dive tuck, deg)", cfg.hip_yaw, -90.0, 90.0, "%.0f")
-        if c then cfg.hip_yaw = v end
-        c, v = imgui.slider_float("Hip tuck ramp (s)", cfg.hip_tuck_time, 0.0, 2.0, "%.2f")
-        if c then cfg.hip_tuck_time = v end
-        c, v = imgui.checkbox("Align hip to dive dir", cfg.hip_yaw_align)
-        if c then cfg.hip_yaw_align = v end
-        local axis_names = { "X", "Y", "Z" }
-        local ax, axv = imgui.combo("Hip tuck axis", cfg.hip_axis, axis_names)
-        if ax then cfg.hip_axis = axv end
-        c, v = imgui.checkbox("Invert hip tuck", cfg.hip_axis_inv)
-        if c then cfg.hip_axis_inv = v end
+        -- arm aim compensation (original constant counter, Clav/Upper split)
+        c, v = imgui.slider_float("Clavicle share", cfg.aim_comp_clav_share, 0.0, 1.0, "%.2f")
+        if c then cfg.aim_comp_clav_share = v end
+        c, v = imgui.slider_float("Upper arm share", cfg.aim_comp_upper_share, 0.0, 1.0, "%.2f")
+        if c then cfg.aim_comp_upper_share = v end
+
         imgui.separator()
-        c, v = imgui.checkbox("Flight aim fix (world-space clavicles)", cfg.flight_aim_fix)
-        if c then cfg.flight_aim_fix = v end
-        c, v = imgui.slider_float("Aim comp scale", cfg.flight_aim_scale, 0.0, 1.0, "%.2f")
-        if c then cfg.flight_aim_scale = v end
-        c, v = imgui.slider_float("Aim comp speed", cfg.aim_comp_speed, 1.0, 60.0, "%.0f")
-        if c then cfg.aim_comp_speed = v end
-        c, v = imgui.checkbox("Flight head bend", cfg.flight_head_fix)
-        if c then cfg.flight_head_fix = v end
-        c, v = imgui.slider_float("Head bend total (deg)", cfg.head_bend_deg, 0.0, 90.0, "%.0f")
-        if c then cfg.head_bend_deg = v end
-        c, v = imgui.slider_float("Head bend scale", cfg.head_fix_scale, 0.0, 1.0, "%.2f")
-        if c then cfg.head_fix_scale = v end
-        local hbx, hbxv = imgui.combo("Head bend axis", cfg.head_bend_axis, { "X", "Y", "Z" })
-        if hbx then cfg.head_bend_axis = hbxv end
-        c, v = imgui.checkbox("Invert head bend", cfg.head_bend_inv)
-        if c then cfg.head_bend_inv = v end
-        imgui.text(string.format("anim: %s (t=%.2f)",
-            state.anim and (#state.anim.frames .. " frames") or "none",
-            state.anim_t))
-        imgui.text("base pose captured: " .. (state.fk_diag or "?"))
-        imgui.text("freeze: " .. (state.freeze_diag or "n/a"))
-        imgui.text("fk writes this dive: " .. tostring(state.fk_writes or 0))
-        imgui.text(string.format("probe hook=%d diving=%d getup=%d pose=%d err=%s",
-            state.probe_hook or 0, state.probe_diving or 0,
-            state.probe_getup or 0,
-            state.probe_pose or 0, tostring(state.probe_err or "none")))
-        imgui.text(string.format("head fix: N0=%s N1=%s H0=%s  bend %s",
-            tostring(state.base_rot and state.base_rot.Neck_0 ~= nil),
-            tostring(state.base_rot and state.base_rot.Neck_1 ~= nil),
-            tostring(state.base_rot and state.base_rot.Head_0 ~= nil),
-            (function()
-                local m = state.probe_head_miss or {}
-                return string.format("N0=%.1f N1=%.1f H0=%.1f",
-                    m.Neck_0 or 0, m.Neck_1 or 0, m.Head_0 or 0)
-            end)()))
-        c, v = imgui.checkbox("Use leg anim (blender export)", cfg.use_leg_anim)
-        if c then cfg.use_leg_anim = v end
+        -- spine crunch (aim backward)
+        c, v = imgui.checkbox("Spine crunch (aim backward)", cfg.aim_spine_crunch)
+        if c then cfg.aim_spine_crunch = v end
+        c, v = imgui.slider_float("Crunch degrees", cfg.crunch_deg, 0.0, 120.0, "%.0f")
+        if c then cfg.crunch_deg = v end
+        c, v = imgui.slider_float("Crunch start (deg)", cfg.crunch_start, 0.0, 180.0, "%.0f")
+        if c then cfg.crunch_start = v end
+        c, v = imgui.slider_float("Crunch end (deg)", cfg.crunch_end, 0.0, 180.0, "%.0f")
+        if c then cfg.crunch_end = v end
+        c, v = imgui.checkbox("Crunch inv", cfg.crunch_inv)
+        if c then cfg.crunch_inv = v end
+
         imgui.separator()
-        c, v = imgui.checkbox("Use full-body dive anim (Dive_anim.json)",
-            cfg.use_dive_anim)
-        if c then cfg.use_dive_anim = v end
-        local dcnv, dvcnv = imgui.combo("Dive conv", cfg.dive_conv,
-            { "identity", "negate X", "negate Y", "negate Z", "conjugate" })
-        if dcnv then cfg.dive_conv = dvcnv end
-        c, v = imgui.checkbox("Aiming: release upper body to game (keep legs)",
-            cfg.aim_cancel)
-        if c then cfg.aim_cancel = v end
-        c, v = imgui.slider_float("Aim release blend speed", cfg.aim_cancel_speed,
-            0.5, 30.0, "%.1f")
-        if c then cfg.aim_cancel_speed = v end
-        imgui.text(string.format("dive anim: %s (t=%.2f) aimBlend=%.2f aiming=%s",
-            state.dive and (#state.dive.frames .. " frames") or "none",
-            state.dive_t, state.aim_blend or 0,
-            tostring(state.probe_aiming)))
-        do
-            local ap = state.aim_probe or {}
-            imgui.text(string.format("aim probe: %s player=%s ctx=%s fps=%s bp=%s",
-                tostring(ap.pname), tostring(ap.player),
-                tostring(ap.ctx), tostring(ap.fps),
-                tostring(ap.bp)))
-        imgui.text(string.format("  comp=%s hold=%s(%s) input=%s inputhold=%s(%s) vm=%s",
-                tostring(ap.comp), tostring(ap.hold),
-                tostring(ap.hold_err), tostring(ap.input),
-                tostring(ap.inputhold), tostring(ap.inputhold_err),
-                tostring(ap.vm_val)))
-        end
-        c, v = imgui.checkbox("Getup anim at glide end", cfg.use_getup_anim)
-        if c then cfg.use_getup_anim = v end
-        c, v = imgui.checkbox("Hijack during getup (freeze all + pin)",
-            cfg.getup_hijack)
-        if c then cfg.getup_hijack = v end
-        local gcnv, gvcnv = imgui.combo("Getup conv", cfg.getup_conv,
-            { "identity", "negate X", "negate Y", "negate Z", "conjugate" })
-        if gcnv then cfg.getup_conv = gvcnv end
+        -- prone
+        c, v = imgui.slider_float("Prone time (s)", cfg.prone_time, 0.0, 5.0, "%.2f")
+        if c then cfg.prone_time = v end
+        c, v = imgui.slider_float("Prone pitch (deg)", cfg.prone_pitch, -180.0, 180.0, "%.0f")
+        if c then cfg.prone_pitch = v end
+        c, v = imgui.slider_float("Prone hip height (m)", cfg.prone_hip_y, 0.0, 1.0, "%.2f")
+        if c then cfg.prone_hip_y = v end
+        c, v = imgui.checkbox("Hip yaw follows aim (clamped)", cfg.hip_follow)
+        if c then cfg.hip_follow = v end
+        c, v = imgui.slider_float("Yaw follow limit (deg)", cfg.hip_follow_max, 0.0, 180.0, "%.0f")
+        if c then cfg.hip_follow_max = v end
+        c, v = imgui.slider_float("Cam yaw offset (deg)", cfg.hip_follow_cam_off, -180.0, 180.0, "%.0f")
+        if c then cfg.hip_follow_cam_off = v end
+        c, v = imgui.checkbox("Hold prone while aiming", cfg.prone_hold_aim)
+        if c then cfg.prone_hold_aim = v end
+
+        imgui.separator()
+        -- getup
         c, v = imgui.slider_float("Getup blend (s)", cfg.getup_blend, 0.0, 1.0, "%.2f")
         if c then cfg.getup_blend = v end
-        c, v = imgui.checkbox("Getup face dive dir", cfg.getup_face_dive)
-        if c then cfg.getup_face_dive = v end
         c, v = imgui.slider_float("Getup yaw (deg)", cfg.getup_yaw, -180.0, 180.0, "%.0f")
         if c then cfg.getup_yaw = v end
-        imgui.text(string.format("getup anim: %s (t=%.2f)",
-            state.getup and (#state.getup.frames .. " frames") or "none",
-            state.getup_t))
-        c, v = imgui.checkbox("Freeze layers during flight (default ON)",
-            cfg.freeze_layers)
-        if c then cfg.freeze_layers = v end
-        imgui.text("free layers (aim/fire): "
-            .. table.concat(cfg.fly_unfrozen or {}, ", "))
-        local ccnv, vcnv = imgui.combo("Leg delta conv", cfg.leg_conv,
-            { "identity", "negate X", "negate Y", "negate Z", "conjugate" })
-        if ccnv then cfg.leg_conv = vcnv end
-        c, v = imgui.checkbox("Invert dive direction", cfg.invert_dir)
-        if c then cfg.invert_dir = v end
-        c, v = imgui.checkbox("Clean CC (no OverwritePosition, default ON)",
-            cfg.no_overwrite)
-        if c then cfg.no_overwrite = v end
-        if state.paused then
-            imgui.text_colored("PAUSED (flight held)", 0xFF00A5FF)
-        end
 
         imgui.separator()
-        c, v = imgui.checkbox("Auto Fall on landing", cfg.auto_fall)
-        if c then cfg.auto_fall = v end
-        imgui.same_line()
         if imgui.button("PANIC RESET") then panic_reset() end
-
-        imgui.separator()
+        imgui.same_line()
         if imgui.button("DIVE NOW") then start_dive_safe() end
         imgui.text("or press " .. cfg.hotkey .. " while holding Shift + W/A/S/D")
         if state.last_error then

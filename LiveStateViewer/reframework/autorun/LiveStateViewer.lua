@@ -1,5 +1,5 @@
 -- LiveStateViewer.lua
-local is_enabled = true
+local is_enabled = false
 local debug_cached_player = nil
 
 re.on_frame(function()
