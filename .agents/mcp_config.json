@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "reframework": {
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "c:\\Users\\Motoka\\RE9-LHandIKForceEnable\\re-engine-mcp\\mcp-server\\McpServer.csproj"
+      ],
+      "env": {
+        "REFRAMEWORK_API_URL": "http://localhost:8899"
+      }
+    }
+  }
+}

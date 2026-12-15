@@ -1,0 +1,535 @@
+﻿<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8">
+		<title></title>
+		<link rel="stylesheet" href="https://pyscript.net/releases/2022.12.1/pyscript.css" />
+		<script defer src="https://pyscript.net/releases/2022.12.1/pyscript.js"></script>
+		<link rel="stylesheet" href="Indexre.css" type="text/css"/>
+		<script>
+			var param=window.location.href.split("?index=")[1];
+			if(param.indexOf('#')!=-1){
+				param=window.location.href.split("?index=")[1];
+				param=param.substr(0,param.length-1);
+			}else{
+				param=window.location.href.split("?index=")[1];
+			}
+			
+			function tt(){
+				if(param==null){
+					document.title = "欢迎! ";
+				}else{
+					document.title = "欢迎你，"+ param +"！";
+				}
+			}
+			
+			function inPD(){
+				if(param==null){
+					window.location = "indexready.html";
+				}else{
+					window.location = 'index.html?index='+ param;
+				}
+			}
+			
+			function pleaselogin(a){
+				if(param==null){
+					alert("要先登录才能使用这个功能!");
+				}else{
+					window.location = a + '?index='+ param;
+				}
+			}
+			function unlogin(a){
+				if(param==null){
+					window.location = a;
+				}else{
+					window.location = a + '?index='+ param;
+				}
+			}
+			
+			function $(id) {
+				return document.getElementById(id);
+			}
+			
+		</script>
+		<style type="text/css">
+			.py-error { display: none !important; }
+			.py-warning { display: none !important; }
+			fieldset
+			{
+			    margin:20px auto;
+			    width:300px;
+			    height:200px;
+			    padding:20px auto;
+			    color:Black;
+			    text-align:center;
+			}
+			legend
+			{
+			    color:black;
+			    font-size:20px;
+			    font-weight:bold;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="particles-js" style="position: fixed;width: 100%; height: 100%;z-index: -99998">
+		    <canvas class="particles-js-canvas-el " style="width: 100%; height: 100%;" width="1920" height="442"></canvas>
+		  </div>
+		  <script async src="./js/background.js"></script>
+		<div style="position: fixed;width: 100%;height: 100%;z-index: -99999;background: url('src/bg.png');"></div>
+		<py-config type="toml">
+		        packages = ["beautifulsoup4","lxml"]
+		    </py-config>
+		<marquee direction="down" width="100%" height="78.5%" behavior="alternate" style="border:0;float: left;position: absolute;margin-top: 192px;z-index: -1000;">
+			<marquee behavior="alternate" style="font-size: 64px; font-family: STHupo; color: rgba(68,114,192,0.4);">
+				<img src="src/bg.gif" width="64px" height="64px" style="opacity: 0.6;" />
+			</marquee>
+		</marquee>
+		<marquee direction="up" width="100%" height="78.5%" behavior="alternate" style="border:0;float: left;position: absolute;margin-top: 192px;z-index: -1000;">
+			<marquee behavior="alternate" style="font-size: 64px; font-family: STHupo; color: rgba(68,114,192,0.4);">
+				<img src="src/bg2.gif" width="64px" height="64px" style="opacity: 0.6;" />
+			</marquee>
+		</marquee>
+		<audio id="bgAudio" src="src/audio/bgm.mp3" loop="true" volume="0.1"></audio>
+		<table id="table1" align="center">
+			<tr id="nav">
+				<td colspan="2">
+					<div id="floatl">
+					<table id="table2">
+						<tr>
+							<td id="td1"><a href="#" onclick=inPD() style="color: #FFFFFF;">-首页-</a></td>
+							<td id="td1"><a href="#" onclick=unlogin("Homeworkshow.html") style="color: #FFFFFF;">作业展示</td></a>
+							<td id="td1"><a href="#" onclick=pleaselogin('game.html') style="color: #FFFFFF;">小游戏</td></a>
+							<td id="td1"><a href="#" onclick=pleaselogin("QA.html") style="color: #FFFFFF;">疯狂答题</td></a>
+							<td id="td1"><a href="#" onclick=pleaselogin("CJ.html") style="color: #FFFFFF;">欢乐抽奖</td></a>
+							<td id="td1"><a href="#" onclick=pleaselogin("LY.html") style="color: #FFFFFF;">留言板</td></a>
+							<video src="src/rain4.mp4" style="border: none; width: 100%;height: 215px;outline: none;object-fit: cover;position: absolute;top: 0;left: 0;z-index: -888;" autoplay="autoplay" loop="loop" muted="muted"></video>
+						</tr>
+					</table>
+					</div>
+					<div id="floatr">
+						<input type="text" name="" id="User" size="18" style="text-align: right; line-height: 24px; font-size: 14px; color: white; background-color: rgba(0,0,0,0);border-color: rgba(0,0,0,0);" readonly />
+					</div>
+					<br /><br /><br /><br /><br /><br /><br /><br /><br /><br />
+				</td>
+			</tr>
+			</table>
+			<table id="table1" align="center">
+				
+			<tr>
+				<td id="td_left">
+					<dl id="menu">
+						<div id="divS" style="box-shadow:black 3px 3px 10px 1px;" onclick=unlogin("Homeworkshow.html")>作业展示</div>
+						<div id="divS" style="box-shadow:black 3px 3px 10px 1px;" onclick=pleaselogin("game.html")>小游戏</div>
+						<div id="divS" style="box-shadow:black 3px 3px 10px 1px;" onclick=pleaselogin("QA.html")>疯狂答题</div>
+						<div id="divS" style="box-shadow:black 3px 3px 10px 1px;" onclick=pleaselogin("CJ.html")>欢乐抽奖</div>
+						<div id="divS" style="box-shadow:black 3px 3px 10px 1px;" onclick=pleaselogin("LY.html")>留言板</div>
+					</dl>
+				</td>
+				<!-- <td id="td_left_2">
+					<dl>
+						
+					</dl>
+				</td> -->
+				<td id="td_right">
+					<br /><br />
+					<div style="text-align: left; width: 85%;">
+						<br />
+						<table id="table1" style="position: absolute; margin-top: 230px;margin-left: 18%; width: 1280px; border: 0; border-radius:3%; text-align: center; background-color: rgba(255,255,255,0.5);box-shadow: darkgrey 10px 10px 30px 5px ;backdrop-filter: blur(6px);">
+							<tr>
+								<td colspan="2" style="width: 320px;">
+									<p id="hello" style="font-size: 20px;font-family: MSYHBD;"/>读取中...请稍后...</p>
+								</td>
+								<td id="everdaynews" rowspan="2" colspan="2" style="background-color: whitesmoke; text-align: center; font-size: 16px;width: 600px; border-radius: 25px;box-shadow: darkgrey 10px 10px 30px 5px">
+								<p style="font-size: 24px;">每日新闻</p>
+								<div id="news-loading" style="font-size: 14px; color: #888; padding: 10px;">正在加载新闻中...</div>
+								<py-script>
+import pyodide
+from bs4 import BeautifulSoup
+import js
+
+url = "https://news.topurl.cn/"
+n = ""
+try:
+    n = pyodide.http.open_url(url).read()
+except Exception:
+    pass
+
+if not n:
+    n = """
+    <div class="line weather">今天广州晴转雷阵雨，26 ~ 35℃，微风</div>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34104103">山东荣成一面包车坠海致8死3伤，调查报告认定：司机路况不熟、误判路线；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34103562">贵州毕节一中学老师给女学生发骚扰信息，警方和纪委已介入；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34102972">四川攀枝花盐边县支六河村附近突发泥石流，有人员失联；</a>
+    <a target="_blank" href="https://www.jiemian.com/article/15115772.html">四川盐边县突发泥石流已致5人失联，当地曾发布地质灾害黄色预警；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34102839">北京依法对四家在线酒店旅游预订平台企业立案调查；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34103676">应急管理部针对四川启动国家地质灾害四级应急响应；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34103549">铁路12306持续识别遏制恶意抢票行为，维护公平售票环境；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34102722">整治恶意炒作涉企信息，国家网信办曝光第二批典型案例；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34104093">红树林公司案终审：广西高院责成钦州政府半年内作出补偿决定；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34102385">“可食用作业”流行，北京市场监管局提示警惕食品安全风险；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34104000">打破传统认知！塔克拉玛干沙漠找水取得重要突破；</a>
+    <a target="_blank" href="https://www.thepaper.cn/newsDetail_forward_34103994">多个行业协会撤销部分荣誉牌匾：相关评比表彰活动系违规开展。</a>
+    """
+
+try:
+    soup = BeautifulSoup(n, 'lxml')
+except Exception:
+    soup = BeautifulSoup(n, 'html.parser')
+
+loading_el = js.document.getElementById("news-loading")
+if loading_el:
+    loading_el.style.display = "none"
+
+weather = soup.select('div[class="line weather"]')
+for w in weather:
+    txt = w.get_text().strip()
+    display(HTML("<p style='font-size:16px;'>" + txt + "</p>"), target="everdaynews")
+
+news_titles = soup.select('a[target="_blank"]')
+i = 0
+for item in news_titles:
+    i += 1
+    if i > 12:
+        break
+    link = item.get("href", "#")
+    title = str(i) + "、" + item.get_text().strip()
+    news_id = "news" if (i % 2 == 0) else "news2"
+    display(HTML("<a href='" + link + "' target='_blank'><div id='" + news_id + "' style='font-size:16px;'>" + title + "</div></a>"), target="everdaynews")
+
+try:
+    js.document.getElementById("bgAudio").play()
+except Exception:
+    pass
+								</py-script>
+								<script>
+								// 如果 PyScript 加载耗时过长或未执行，启用 JS 自动保底填充
+								setTimeout(function() {
+									var loading = document.getElementById("news-loading");
+									if (loading && loading.style.display !== "none") {
+										loading.style.display = "none";
+										var fallbackData = [
+											{ title: "今天广州晴转雷阵雨，26 ~ 35℃，微风", isWeather: true },
+											{ title: "1、山东荣成一面包车坠海致8死3伤，调查报告认定：司机路况不熟、误判路线；", link: "https://www.thepaper.cn/newsDetail_forward_34104103" },
+											{ title: "2、贵州毕节一中学老师给女学生发骚扰信息，警方和纪委已介入；", link: "https://www.thepaper.cn/newsDetail_forward_34103562" },
+											{ title: "3、四川攀枝花盐边县支六河村附近突发泥石流，有人员失联；", link: "https://www.thepaper.cn/newsDetail_forward_34102972" },
+											{ title: "4、四川盐边县突发泥石流已致5人失联，当地曾发布地质灾害黄色预警；", link: "https://www.jiemian.com/article/15115772.html" },
+											{ title: "5、北京依法对四家在线酒店旅游预订平台企业立案调查；", link: "https://www.thepaper.cn/newsDetail_forward_34102839" },
+											{ title: "6、应急管理部针对四川启动国家地质灾害四级应急响应；", link: "https://www.thepaper.cn/newsDetail_forward_34103676" },
+											{ title: "7、铁路12306持续识别遏制恶意抢票行为，维护公平售票环境；", link: "https://www.thepaper.cn/newsDetail_forward_34103549" },
+											{ title: "8、整治恶意炒作涉企信息，国家网信办曝光第二批典型案例；", link: "https://www.thepaper.cn/newsDetail_forward_34102722" },
+											{ title: "9、红树林公司案终审：广西高院责成钦州政府半年内作出补偿决定；", link: "https://www.thepaper.cn/newsDetail_forward_34104093" },
+											{ title: "10、“可食用作业”流行，北京市场监管局提示警惕食品安全风险；", link: "https://www.thepaper.cn/newsDetail_forward_34102385" },
+											{ title: "11、打破传统认知！塔克拉玛干沙漠找水取得重要突破；", link: "https://www.thepaper.cn/newsDetail_forward_34104000" },
+											{ title: "12、多个行业协会撤销部分荣誉牌匾：相关评比表彰活动系违规开展。", link: "https://www.thepaper.cn/newsDetail_forward_34103994" }
+										];
+										var container = document.getElementById("everdaynews");
+										fallbackData.forEach(function(item, idx) {
+											if (item.isWeather) {
+												var p = document.createElement("p");
+												p.style.fontSize = "16px";
+												p.innerText = item.title;
+												container.appendChild(p);
+											} else {
+												var a = document.createElement("a");
+												a.href = item.link;
+												a.target = "_blank";
+												var div = document.createElement("div");
+												div.id = (idx % 2 === 0) ? "news" : "news2";
+												div.style.fontSize = "16px";
+												div.innerText = item.title;
+												a.appendChild(div);
+												container.appendChild(a);
+											}
+										});
+									}
+								}, 3000);
+								</script>
+								</td>
+							</tr>
+							<tr>
+								<td rowspan="2" colspan="2" style="text-align: center; width: 100px;">
+									 <p id="DATE" style="font-size: 16px;font-family: MSYHBD;"/>读取中...请稍后...</p>
+									 <p id="weather" style="font-size: 16px;font-family: MSYHBD;"/></p>
+									 <canvas onclick="changepic()" width="288" height="288" id="canvasOne" style="background: url('src/cat.gif'); border-radius: 50%; box-shadow: darkgray 1px 1px 1px 1px; background-size: cover;"></canvas>
+									 &nbsp;
+									 
+									 <marquee direction="down" width="512" height="288" style="border-radius: 5px;">
+									 	<img width="512" height="288" src="src/index1.png" border="0" alt="雨" style="border-radius: 5px;">
+									 	<img width="512" height="288" src="src/index2.png" border="0" alt="中" style="border-radius: 5px;">
+									 	<img width="512" height="288" src="src/index3.png" border="0" alt="驿" style="border-radius: 5px;">
+									 	<img width="512" height="288" src="src/index4.png" border="0" alt="站" style="border-radius: 5px;">
+									 </marquee>
+									 <br /><br /><br />
+								</td>
+							</tr>
+						</table>
+					</div>
+					</td>
+			</tr>
+			<div id="changeb" style="display: none;"><br />
+			<div style="height: 140px; font-size: 32px;">
+				选择你的表盘<br />
+				<div id="cgp" onclick=change("dog") style="background: url('src/dog.gif'); background-size: cover;display: inline-block;"></div>
+				&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+				<div id="cgp" onclick=change("cat") style="background: url('src/cat.gif'); background-size: cover;display: inline-block;"></div>
+			</div><br />
+			<div id="write_bar2" onclick="changepic()" style="width: 200px;bottom: 0; margin: 80px;">就这样挺好的</div>
+			</div>
+			<div id="changeb-mask" style="display: none;"></div>
+		</table>
+		<img id="img1" src="src/mouse3.gif" width="300" height="300" style="position: absolute;padding: 10px 0;border: 0;cursor: pointer;z-index: -101;filter: opacity(0.1);" />
+		<script>
+			tt();
+		    var img = $("img1");
+		    var timer = null;
+			var timer2 = null;
+		    var targetx = 0;
+		    var targety = 0;
+		    var leaderx = 0;
+		    var leadery = 0;
+			var cbkey=0;
+			
+			function changepic(){
+				if(cbkey==0){
+					$("changeb").style.display="";
+					$("changeb-mask").style.display="";
+					cbkey=1;
+				}else{
+					$("changeb").style.display="none";
+					$("changeb-mask").style.display="none";
+					cbkey=0;
+				}
+			}
+			function change(n){
+				if (n=='cat'){
+					$("canvasOne").style.background='url("src/'+n+'.gif")';
+					$("canvasOne").style.backgroundSize='cover';
+				}else if(n=="dog"){
+					$("canvasOne").style.background='url("src/'+n+'.gif")';
+					$("canvasOne").style.backgroundSize='cover';
+				}
+				changepic();
+			}
+			
+			
+			if(param==null){
+				$("User").value="你好，请登录";
+			}else{
+				$("User").value="欢迎你！" + param;
+			}
+			
+		    document.onmousemove = function (event) {
+		        event = event || window.event;
+		        var pagey = event.pageY || scroll().top + event.clientY;
+		        var pagex = event.pageX || scroll().left + event.clientX;
+		
+		        targety = pagey - 330;
+		        targetx = pagex - 330;
+		
+		        clearInterval(timer);
+				
+		        timer = setInterval(function () {
+		            leaderx = img.offsetLeft;
+		            
+		            var stepx = (targetx - leaderx) / 50;
+		            
+		            stepx = stepx > 0 ? Math.ceil(stepx) : Math.floor(stepx);
+		            leaderx = leaderx + stepx;
+		            
+		            img.style.left = leaderx + "px";
+		
+		            leadery = img.offsetTop;
+		            var stepy = (targety - leadery) / 50;
+		            stepy = stepy > 0 ? Math.ceil(stepy) : Math.floor(stepy);
+		            leadery = leadery + stepy;
+		            
+		            img.style.top = leadery + "px";
+		
+		            
+		            if (Math.abs(targety - img.offsetTop) <= Math.abs(stepy) && Math.abs(targetx - img.offsetLeft) <= Math.abs(stepx)) {
+		                img.style.top = targety + "px";
+		                img.style.left = targetx + "px";
+		                clearInterval(timer);
+		            }
+		        }, 5);
+		    }
+			
+			window.onload = function() {
+			    var backgroundAudio=document.getElementById("bgAudio");
+			    backgroundAudio.volume=0.01;
+			}
+			
+			// 时钟 //
+			
+			  var myCanvas = $("canvasOne");
+			  var cxt = myCanvas.getContext("2d");
+			
+			    function clock(){
+			        //1.创建日期对象
+			        var date = new Date();
+			        var hours = date.getHours(); //小时
+			        var min = date.getMinutes(); //分
+			        var seconds = date.getSeconds(); //秒
+					var Y = date.getFullYear();
+					var M = date.getMonth()+1;
+					var d = date.getDate();
+					var day = date.getDay();
+					var ms = date.getMilliseconds();
+					if(param==null){
+						$("hello").innerHTML="你好，请点击“首页”进行登陆。";
+					}else{
+						if(hours>=23||hours<5){
+						$("hello").innerHTML="夜深了，"+param+"。还在努力工作吗？";
+						
+						}else if(hours>=21&&hours<23){
+						$("hello").innerHTML="在干什么，"+param+"。晚饭吃了什么呢？";
+					
+						}else if(hours>=19&&hours<21){
+						$("hello").innerHTML="晚上了，"+param+"。晚饭吃了没有呢？";
+						
+						}else if(hours>=17&&hours<19){
+						$("hello").innerHTML="夕阳西下的景色最能让人放松。你说对吗，"+param+"？";
+						
+						}else if(hours>=14&&hours<17){
+						$("hello").innerHTML="充满干劲！迎接这个下午吧！准备好了吗，"+param+"？";
+						
+						}else if(hours>=13&&hours<14){
+						$("hello").innerHTML="中午好啊，" + param + "。吃过午饭以后，短暂的休息一下吧。";
+						
+						}else if(hours>=11&&hours<13){
+						$("hello").innerHTML="马上到中午了，" + param + "。今天午饭要吃什么呢。";
+						
+						}else if(hours>=6&&hours<11){
+						$("hello").innerHTML="早上好！" + param + "！迎接崭新的一天！";
+						
+						}else if(hours>=5&&hours<6){
+						$("hello").innerHTML="朝东边看吧！" + param + "。那是只属于今天的太阳！";
+						}
+					}
+					switch(day){
+						case 0:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期天";
+							break;
+						case 1:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期一";
+							break;
+						case 2:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期二";
+							break;
+						case 3:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期三";
+							break;
+						case 4:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期四";
+							break;
+						case 5:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期五";
+							break;
+						case 6:
+							$("DATE").innerHTML="今天是"+Y+"年"+M+"月"+d+"号，星期六";
+							break;
+					}
+			        //三元运算符
+			        //true:false ? true false
+			        hours = hours>12 ? hours-12:hours;
+			        //hours+=(min/60); //算出当前小时
+			        /*alert(hours);
+			         alert(myCanvas.height);
+			         alert(myCanvas.width);*/
+			        //更新画面
+			        cxt.clearRect(0,0,myCanvas.height,myCanvas.width);
+			
+			        cxt.beginPath();
+			        cxt.lineWidth = "7";
+			        cxt.arc(144,144,128,0,Math.PI*2,true);
+			        cxt.strokeStyle = "blue";
+			        cxt.stroke();
+			        cxt.closePath();
+			
+			        for(var i = 0; i < 12; i++){
+			            for(var j = 0; j < 60; j++){
+			                cxt.save();
+			                cxt.translate(144,144); //设置圆的中心
+			                cxt.rotate(6*j*Math.PI/180); //圆的弧度
+			                cxt.beginPath();
+			                cxt.moveTo(0,-110);
+			                cxt.lineTo(0,-120);
+			                cxt.lineWidth = "1";
+			                cxt.strokeStyle = "coral";
+			                cxt.stroke();
+			                cxt.closePath();
+			                cxt.restore();
+			            }
+			            cxt.save();
+			            cxt.translate(144,144); //设置圆的中心
+			            cxt.rotate(30*i*Math.PI/180); //圆的弧度
+			            cxt.beginPath();
+			            cxt.moveTo(0,-100);
+			            cxt.lineTo(0,-120);
+			            cxt.lineWidth = "3";
+			            cxt.strokeStyle = "coral";
+			            cxt.stroke();
+			            cxt.closePath();
+			            cxt.restore();
+			        }
+			        //圆点
+			        cxt.save();
+			        cxt.translate(144,144);
+			        cxt.beginPath();
+			        cxt.arc(0,0,6,0,Math.PI*2,true);
+			        cxt.fillStyle = "black";
+			        cxt.fill();
+			        cxt.closePath();
+			        cxt.restore();
+			
+			        //时针
+			        cxt.save();
+			        cxt.translate(144,144);
+			        cxt.beginPath();
+			
+			        cxt.rotate(hours*30*Math.PI/180 + min*Math.PI/360); //弧形
+			        cxt.lineWidth = "4";
+			        cxt.strokeStyle = "red";
+			        cxt.moveTo(0,0);
+			        cxt.lineTo(0,-60);
+			
+			        cxt.stroke();
+			        cxt.closePath();
+			        cxt.restore();
+					
+			        //分针
+			        cxt.save();
+			        cxt.translate(144,144);
+			        cxt.beginPath();
+			        cxt.moveTo(0,0);
+			        cxt.rotate(min*6*Math.PI/180 + seconds*Math.PI/1800); //弧形
+			        cxt.lineTo(0,-80);
+			        cxt.lineWidth = "2";
+			        cxt.strokeStyle = "green";
+			        cxt.stroke();
+			        cxt.closePath();
+			        cxt.restore();
+			        //秒针
+			        cxt.save();
+			        cxt.translate(144,144);
+			        cxt.beginPath();
+			        cxt.rotate(seconds*6*Math.PI/180 + ms*6*Math.PI/180000);
+			        cxt.moveTo(0,0);
+			        cxt.lineTo(0,-100);
+			        cxt.lineWidth = "1";
+			        cxt.strokeStyle = "blue";
+			        cxt.stroke();
+			        cxt.closePath();
+			        cxt.restore();
+			    }
+			    window.setInterval(clock,1);
+				// $("bgAudio").play();
+		</script>
+	</body>
+</html>
+
+
+
+
+

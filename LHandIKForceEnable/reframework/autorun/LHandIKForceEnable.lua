@@ -290,7 +290,9 @@ local characters = {
               { layer = 5, bank = 100, mot = 1221, _invert = true },
               { layer = 5, bank = 100, mot = 1231, _invert = true },
               { layer = 5, bank = 100, mot = 1232, _invert = true },
-              { layer = 5, bank = 100, mot = 1233, _invert = true }
+              { layer = 5, bank = 100, mot = 1233, _invert = true },
+              { layer = 5, bank = 100, mot = 1421, _invert = true },
+              { layer = 5, bank = 100, mot = 1420, _invert = true },
             },  -- 手电筒 flashlight
             { { layer = 5, mot = 6102 } },                 -- 治疗针/切武器 syringe/switch weapon
             { { layer = 3, bank = 0, mot = "invalid" } },   -- 过场动画 cutscene
@@ -937,6 +939,11 @@ end
 -- Main loop
 ------------------------------------------------------
 re.on_frame(function()
+    if _G.DualWieldActive then
+        pcall(restore_all)
+        return
+    end
+
     if prev_enabled and not cfg.enabled then
         pcall(restore_all)
     end
